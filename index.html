@@ -6,8 +6,8 @@
 :root[data-theme=dark]{--bg:#141d26;--fg:#e8eef3}
 body{margin:0 auto;max-width:480px;padding:12px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
 h1{font:700 2rem Georgia,serif}button,input{font:inherit;padding:10px 14px;margin:4px 2px}
-#board{display:grid;grid-template-columns:repeat(8,1fr)}
-.sq{aspect-ratio:1;min-width:0;padding:0;margin:0;border:0;background:var(--lt);font-size:min(10vw,48px);cursor:pointer}
+#board{display:grid;grid-template-columns:repeat(8,1fr);grid-auto-rows:1fr}
+.sq{aspect-ratio:1;min-width:0;min-height:0;width:100%;overflow:hidden;line-height:1;display:flex;align-items:center;justify-content:center;padding:0;margin:0;border:0;background:var(--lt);font-size:min(10vw,48px);cursor:pointer}
 .d{background:var(--dk)}.sel{background:#e6c34a}.to{box-shadow:inset 0 0 0 4px #e6c34a}
 .w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}.b{color:#000;text-shadow:0 0 1px #fff}
 .clock{font:700 1.5rem system-ui;font-variant-numeric:tabular-nums;margin:6px 0}
