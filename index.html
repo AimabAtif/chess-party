@@ -1,0 +1,148 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Chess Party</title>
+<meta name="claude:search" content="A two-player online chess game. Create a game with a time control, share a code, play, then review finished games with Stockfish.">
+<style>
+:root{color-scheme:light dark;--bg:#eef1f4;--fg:#172430;--lt:#d9e2e8;--dk:#5f7f95;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141d26;--fg:#e8eef3}}
+:root[data-theme=dark]{--bg:#141d26;--fg:#e8eef3}
+body{margin:0 auto;max-width:480px;padding:12px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+h1{font:700 2rem Georgia,serif}button,input{font:inherit;padding:10px 14px;margin:4px 2px}
+#board{display:grid;grid-template-columns:repeat(8,1fr)}
+.sq{aspect-ratio:1;min-width:0;padding:0;margin:0;border:0;background:var(--lt);font-size:min(10vw,48px);cursor:pointer}
+.d{background:var(--dk)}.sel{background:#e6c34a}.to{box-shadow:inset 0 0 0 4px #e6c34a}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}.b{color:#000;text-shadow:0 0 1px #fff}
+.clock{font:700 1.5rem system-ui;font-variant-numeric:tabular-nums;margin:6px 0}
+#history button{display:block;width:100%;text-align:left}[hidden]{display:none!important}
+</style>
+<h1>Chess Party</h1>
+<p id="msg" role="status">Loading…</p>
+<div id="lobby" hidden>
+<h2>Create a game</h2><div id="times"></div>
+<h2>Join a game</h2><input id="code" placeholder="Game code" maxlength="6"><button id="join">Join game</button>
+<h2>History</h2><div id="history">No finished games yet.</div></div>
+<div id="game" hidden><button id="home">Back to menu</button>
+<div class="clock" id="top"></div><div id="board"></div><div class="clock" id="bottom"></div>
+<button id="resign">Resign</button><button id="review">Review with Stockfish</button>
+<div id="nav" hidden><button id="prev">Previous move</button><button id="next">Next move</button></div><p id="info"></p></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),P={p:'♟',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'};
+let db,me,code,S,unsub,game=new Chess(),sel,rev,ply=0,run=0,busy=false,writing=false;
+try{me=localStorage.chessId}catch{}
+if(!me){me=Math.random().toString(36).slice(2);try{localStorage.chessId=me}catch{}}
+const say=t=>$('msg').textContent=t;
+const color=()=>S.w===me?'w':S.b===me?'b':null;
+const fail=()=>say('Could not save. Check your internet, then try again.');
+async function api(url,method,data){const r=await fetch(url,{method,cache:'no-store',body:data&&JSON.stringify(data)});if(!r.ok)throw Error(r.status);return r.json()}
+function watch(url,make,cb,err,ms){let last,on=true;(async function poll(){try{const d=await api(url);const t=JSON.stringify(d);if(on&&t!==last){last=t;cb(make(d))}}catch(e){on&&err(e)}if(on)setTimeout(poll,ms)})();return()=>on=false}
+const snap=d=>({exists:!!d,data:()=>d});
+const store={doc:p=>{const u='/api/'+p;return{get:async()=>snap(await api(u)),set:d=>api(u,'PUT',d),update:d=>api(u,'PATCH',d),onSnapshot:(cb,err)=>watch(u,snap,cb,err,1000)}},
+collection:p=>({onSnapshot:(cb,err)=>watch('/api/'+p,l=>({docs:l.map(g=>({id:g.id,data:()=>g}))}),cb,err,5000)})};
+(async()=>{
+  db=store;
+  say('');$('lobby').hidden=false;
+  db.collection('games').onSnapshot(q=>{
+    const list=q.docs.map(d=>({id:d.id,...d.data()})).filter(g=>g.result).sort((a,b)=>b.created-a.created);
+    $('history').textContent=list.length?'':'No finished games yet.';
+    list.forEach(g=>{const el=document.createElement('button');el.textContent=`${new Date(g.created).toLocaleString()}, ${g.tc[0]}+${g.tc[1]}: ${g.result}`;el.onclick=()=>open(g.id);$('history').append(el)});
+  },()=>say('History could not load. Reopen the page.'));
+})();
+[[1,1],[3,1],[10,0],[15,0]].forEach(tc=>{
+  const el=document.createElement('button');el.textContent=tc[1]?`${tc[0]} min + ${tc[1]} sec`:`${tc[0]} min`;
+  el.onclick=async()=>{
+    const id=Math.random().toString(36).slice(2,8).toUpperCase().padEnd(6,'X'),ms=tc[0]*60000;
+    try{await db.doc('games/'+id).set({w:me,b:'',tc,moves:[],clock:{w:ms,b:ms},at:0,result:'',created:Date.now()});open(id)}catch{fail()}
+  };$('times').append(el);
+});
+$('join').onclick=async()=>{
+  const id=$('code').value.trim().toUpperCase();if(!/^[A-Z0-9]{6}$/.test(id))return say('Enter the 6-character code.');
+  try{const ref=db.doc('games/'+id),s=await ref.get();if(!s.exists)return say('No game has that code.');
+    const g=s.data();if(g.w!==me&&g.b!==me){if(g.b)return say('That game already has two players.');await ref.update({b:me})}
+    open(id)}catch{fail()}
+};
+function open(id){
+  unsub&&unsub();code=id;S=null;run++;$('lobby').hidden=true;$('game').hidden=false;say('Loading game…');
+  unsub=db.doc('games/'+id).onSnapshot(s=>{
+    if(!s.exists)return;const n=s.data(),changed=!S||S.moves.length!==n.moves.length;S=n;
+    if(changed){game=new Chess();n.moves.forEach(m=>game.move(m));sel=rev=null;run++;$('info').textContent=''}
+    draw();
+  },()=>say('Lost the game connection. Go back and join again.'));
+}
+async function write(data){
+  if(writing)return;writing=true;
+  try{await db.doc('games/'+code).update(data)}catch{fail()}
+  writing=false;
+}
+function left(c){return S.clock[c]-(S.at&&!S.result&&game.turn()===c?Date.now()-S.at:0)}
+function clocks(){
+  if(!S)return;const mine=color()||'w',other=mine==='w'?'b':'w';
+  const f=c=>{const s=Math.max(0,Math.ceil(left(c)/1000));return (c===mine?'You ':'Friend ')+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+  $('top').textContent=f(other);$('bottom').textContent=f(mine);
+  const t=game.turn();
+  if(!S.result&&S.at&&color()&&left(t)<(t===color()?0:-5000))write({result:(t==='w'?'Black':'White')+' wins on time'});
+}
+setInterval(clocks,250);
+function draw(){
+  const view=rev?rev.pos[ply]:game,board=view.board(),targets=sel?game.moves({square:sel,verbose:true}).map(m=>m.to):[];
+  $('board').textContent='';
+  for(let i=0;i<64;i++){
+    const n=color()==='b'?63-i:i,r=n>>3,f=n%8,name='abcdefgh'[f]+(8-r),p=board[r][f],el=document.createElement('button');
+    el.className='sq'+((r+f)%2?' d':'')+(sel===name?' sel':'')+(targets.includes(name)?' to':'');
+    el.setAttribute('aria-label',name+(p?' '+p.color+p.type:''));
+    if(p){const s=document.createElement('span');s.className=p.color;s.textContent=P[p.type]+'\uFE0E';el.append(s)}
+    el.onclick=()=>tap(name,p,targets);$('board').append(el);
+  }
+  say(S.result||(!S.b?'Your code is '+code+'. Send it to your friend.':(game.turn()===color()?'Your move':'Friend’s move')+(game.in_check()?', check':'')));
+  $('resign').hidden=!!S.result||!S.b||!color();$('review').hidden=!S.result||!S.moves.length;$('nav').hidden=!rev;clocks();
+}
+function tap(name,p,targets){
+  if(rev||writing||S.result||!S.b||game.turn()!==color()||(S.at&&left(color())<=0))return;
+  if(!sel||!targets.includes(name)){sel=p&&p.color===color()?name:null;return draw()}
+  const c=color(),next=new Chess();next.load_pgn(game.pgn());
+  const m=next.move({from:sel,to:name,promotion:'q'}),now=Date.now();sel=null;
+  const result=next.in_checkmate()?(c==='w'?'White':'Black')+' wins by checkmate':next.game_over()?'Draw':'';
+  write({moves:[...S.moves,m.san],at:now,result,clock:{...S.clock,[c]:left(c)+(S.at?S.tc[1]*1000:S.tc[1]*1000)}});
+}
+let engine;
+const SF='https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js';
+function mainEngine(){return new Promise((ok,no)=>{const s=document.createElement('script');s.src=SF;s.onload=()=>ok(window.STOCKFISH());s.onerror=no;document.head.append(s)})}
+function ask(e,cmds,until){return new Promise((ok,no)=>{
+  let score=0;const t=setTimeout(no,20000);e.onerror=no;
+  e.onmessage=ev=>{const l=String(ev&&ev.data!==undefined?ev.data:ev),s=l.match(/score (cp|mate) (-?\d+)/);
+    if(s)score=s[1]==='cp'?+s[2]:(+s[2]>0?1:-1)*10000;
+    if(l.startsWith(until)){clearTimeout(t);ok({score,best:l.split(' ')[1]})}};
+  cmds.forEach(c=>e.postMessage(c));
+})}
+async function load(){
+  if(engine)return;
+  try{const w=new Worker(URL.createObjectURL(new Blob([`importScripts("${SF}")`])));await ask(w,['uci'],'uciok');engine=w}
+  catch{const m=await mainEngine();await ask(m,['uci'],'uciok');engine=m}
+}
+const win=x=>100/(1+Math.exp(-.00368*x));
+$('review').onclick=async()=>{
+  if(busy)return;busy=true;const id=run,g=new Chess(),pos=[new Chess()],ev=[],moves=game.history({verbose:true});
+  try{
+    $('info').textContent='Loading Stockfish…';await load();
+    for(let i=0;i<=moves.length&&id===run;i++){
+      if(i){g.move(moves[i-1].san);const c=new Chess();c.load_pgn(g.pgn());pos.push(c)}
+      $('info').textContent=`Reviewing ${i+1} of ${moves.length+1}…`;
+      ev.push(g.in_checkmate()?{score:-10000}:g.game_over()?{score:0}:await ask(engine,['position fen '+g.fen(),'go depth 11'],'bestmove'));
+    }
+    if(id===run){
+      const acc={w:[],b:[]},notes=moves.map((m,i)=>{
+        const best=ev[i].best,same=best===m.from+m.to+(m.promotion||''),loss=same?0:Math.max(0,win(ev[i].score)-win(-ev[i+1].score));
+        acc[m.color].push(Math.max(0,Math.min(100,103.17*Math.exp(-.04354*loss)-3.17)));
+        const b=new Chess(pos[i].fen()).move({from:best.slice(0,2),to:best.slice(2,4),promotion:best[4]});
+        return `${m.san}: ${same?'Best':loss<2?'Excellent':loss<5?'Good':loss<10?'Inaccuracy':loss<20?'Mistake':'Blunder'}${same||!b?'':'. Better was '+b.san}`;
+      });
+      const avg=a=>a.length?(a.reduce((x,y)=>x+y)/a.length).toFixed(1)+'%':'none';
+      rev={pos,notes,sum:`Accuracy: White ${avg(acc.w)}, Black ${avg(acc.b)}`};show(0);
+    }
+  }catch{engine=null;$('info').textContent='Stockfish could not run here. Try again, or try another browser.'}
+  busy=false;
+};
+function show(i){ply=Math.max(0,Math.min(rev.notes.length,i));$('info').textContent=rev.sum+(ply?`. Move ${ply}, ${rev.notes[ply-1]}`:'');draw()}
+$('prev').onclick=()=>show(ply-1);$('next').onclick=()=>show(ply+1);
+$('resign').onclick=()=>{if(confirmResign){write({result:(color()==='w'?'Black':'White')+' wins by resignation'})}else{confirmResign=true;$('resign').textContent='Tap again to resign'}setTimeout(()=>{confirmResign=false;$('resign').textContent='Resign'},3000)};
+let confirmResign=false;
+$('home').onclick=()=>{unsub&&unsub();S=null;run++;$('game').hidden=true;$('lobby').hidden=false;say('')};
+</script>
